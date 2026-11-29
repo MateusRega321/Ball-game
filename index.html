@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#101827">
+  <meta name="description" content="Um jogo de fusão com bolas e física.">
+  <title>Fusão Física</title>
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <style>
+    :root { color-scheme:dark; --bg:#0b1220; --panel:#151f30; --line:#2b3a50; --text:#f4f7fb; --muted:#a8b5c8; --accent:#69d5c3; }
+    * { box-sizing:border-box; }
+    html,body { margin:0; min-height:100%; background:var(--bg); color:var(--text); font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; }
+    body { min-height:100dvh; display:flex; justify-content:center; padding:clamp(10px,2.5vw,24px); }
+    .app { width:min(100%,760px); display:flex; flex-direction:column; gap:12px; }
+    header { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+    h1 { font-size:clamp(1.15rem,4vw,1.65rem); margin:0; letter-spacing:.02em; }
+    .sub { color:var(--muted); font-size:.82rem; margin-top:3px; }
+    .stats { display:flex; gap:8px; }
+    .stat { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:7px 11px; min-width:75px; text-align:center; }
+    .stat small { display:block; color:var(--muted); font-size:.68rem; }
+    .stat strong { font-size:1.05rem; font-variant-numeric:tabular-nums; }
+    .game-wrap { position:relative; width:100%; display:flex; justify-content:center; }
+    canvas { display:block; width:min(100%,560px); height:auto; aspect-ratio: 4 / 5; background:#111c2d; border:1px solid #34445c; border-radius:18px; touch-action:pan-y; box-shadow:0 12px 35px #0005; }
+    .overlay { position:absolute; inset:0; display:none; align-items:center; justify-content:center; padding:20px; }
+    .overlay.show { display:flex; }
+    .dialog { width:min(100%,330px); background:#111b2bF2; border:1px solid #42536c; border-radius:18px; padding:22px; text-align:center; box-shadow:0 16px 50px #0009; }
+    .dialog h2 { margin:0 0 8px; }
+    .dialog p { color:var(--muted); line-height:1.45; }
+    button { border:0; border-radius:12px; background:var(--accent); color:#09201e; font-weight:750; padding:12px 18px; font-size:.95rem; cursor:pointer; }
+    button.secondary { background:#26364c; color:var(--text); border:1px solid #43536a; }
+    .controls { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; }
+    .hint { color:var(--muted); font-size:.8rem; line-height:1.4; flex:1 1 220px; }
+    .actions { display:flex; gap:8px; }
+    footer { color:#8291a7; text-align:center; font-size:.72rem; padding-bottom:env(safe-area-inset-bottom); }
+    @media (max-width:430px) {
+      body { padding:10px; }
+      .app { gap:9px; }
+      .stat { min-width:62px; padding:6px 8px; }
+      .stat strong { font-size:.95rem; }
+      .sub { font-size:.72rem; }
+      .controls { align-items:stretch; }
+      .actions button { flex:1; padding:11px 12px; }
+    }
+  </style>
+</head>
+<body>
+  <main class="app">
+    <header>
+      <div>
+        <h1>Fusão Física</h1>
+        <div class="sub">Solte, combine e alcance níveis maiores.</div>
+      </div>
+      <div class="stats">
+        <div class="stat"><small>PONTOS</small><strong id="score">0</strong></div>
+        <div class="stat"><small>RECORDE</small><strong id="best">0</strong></div>
+      </div>
+    </header>
+    <section class="game-wrap" aria-label="Área do jogo">
+      <canvas id="game" width="480" height="600" aria-label="Jogo de bolas físicas"></canvas>
+      <div class="overlay show" id="startOverlay">
+        <div class="dialog">
+          <h2>Vamos jogar?</h2>
+          <p>Solte bolas na caixa. Duas bolas do mesmo nível se fundem em uma maior.</p>
+          <button id="startBtn">Começar</button>
+        </div>
+      </div>
+      <div class="overlay" id="overOverlay">
+        <div class="dialog">
+          <h2>Fim de jogo</h2>
+          <p id="finalScore">Pontuação: 0</p>
+          <button id="restartBtn">Jogar novamente</button>
+        </div>
+      </div>
+    </section>
+    <section class="controls">
+      <div class="hint">Toque ou clique na caixa para soltar a próxima bola. Você também pode arrastar para escolher a posição.</div>
+      <div class="actions">
+        <button class="secondary" id="restartSmall">Reiniciar</button>
+        <button class="secondary" id="soundBtn" aria-pressed="false">Som: off</button>
+      </div>
+    </section>
+    <footer>Protótipo básico • As propriedades especiais e escolhas de evolução virão depois.</footer>
+  </main>
+<script>
+(() => {
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  const scoreEl = document.getElementById('score');
+  const bestEl = document.getElementById('best');
+  const startOverlay = document.getElementById('startOverlay');
+  const overOverlay = document.getElementById('overOverlay');
+  const W = canvas.width, H = canvas.height;
+  const floor = H - 18, wall = 18;
+  const radii = [13,18,24,31,40,51,64,79];
+  const colors = ['#80d8ff','#79e0c1','#ffd166','#ff9f68','#ed86b8','#b49aff','#8da9ff','#f5e68a'];
+  let balls = [], score = 0, best = Number(localStorage.getItem('fusaoBest') || 0);
+  let current = 0, next = 0, aimX = W/2, running = false, gameOver = false, sound = false;
+  let lastTime = 0, accumulator = 0, merging = new Set(), spawnCooldown = 0;
+  const gravity = 1450;
+  bestEl.textContent = best;
+  const randLevel = () => Math.floor(Math.random()*3);
+  const radius = level => radii[Math.min(level, radii.length-1)];
+  function newBall(x,y,level) {
+    return {x,y,vx:0,vy:0,r:radius(level),level, mass:Math.max(1,radius(level)**2), id:Math.random()};
+  }
+  function reset() {
+    balls=[]; score=0; gameOver=false; current=randLevel(); next=randLevel(); aimX=W/2; spawnCooldown=0;
+    merging.clear(); updateUI(); overOverlay.classList.remove('show');
+    running=true; lastTime=0; accumulator=0;
+  }
+  function updateUI(){ scoreEl.textContent=score; bestEl.textContent=best; }
+  function start(){ startOverlay.classList.remove('show'); reset(); }
+  function endGame(){
+    if(gameOver) return;
+    gameOver=true; running=false;
+    document.getElementById('finalScore').textContent='Pontuação: '+score;
+    overOverlay.classList.add('show');
+  }
+  function drop(){
+    if(!running || gameOver || spawnCooldown>0) return;
+    const r=radius(current);
+    const x=Math.max(wall+r,Math.min(W-wall-r,aimX));
+    if(balls.some(b=>b.y<75 && Math.abs(b.x-x)<b.r+r+4)) return;
+    balls.push(newBall(x,48,current));
+    current=next; next=randLevel(); spawnCooldown=.25;
+  }
+  function merge(a,b) {
+    if(a.level!==b.level || merging.has(a.id) || merging.has(b.id) || a.level>=radii.length-1) return false;
+    merging.add(a.id); merging.add(b.id);
+    const m=a.mass+b.mass;
+    const x=(a.x*a.mass+b.x*b.mass)/m, y=(a.y*a.mass+b.y*b.mass)/m;
+    const result=newBall(x,y,a.level+1);
+    result.vx=(a.vx*a.mass+b.vx*b.mass)/m;
+    result.vy=(a.vy*a.mass+b.vy*b.mass)/m-45;
+    balls=balls.filter(v=>v!==a && v!==b);
+    balls.push(result);
+    score += Math.pow(2,a.level+1)*10;
+    if(score>best){best=score;localStorage.setItem('fusaoBest',best);}
+    updateUI();
+    return true;
+  }
+  function physics(dt){
+    spawnCooldown=Math.max(0,spawnCooldown-dt);
+    for(const b of balls){ b.vy+=gravity*dt; b.x+=b.vx*dt; b.y+=b.vy*dt; b.vx*=Math.pow(.997,dt*60); b.vy*=Math.pow(.999,dt*60); }
+    // Colisões com paredes e chão
+    for(const b of balls){
+      if(b.x-b.r<wall){b.x=wall+b.r;b.vx=Math.abs(b.vx)*.48;}
+      if(b.x+b.r>W-wall){b.x=W-wall-b.r;b.vx=-Math.abs(b.vx)*.48;}
+      if(b.y+b.r>floor){b.y=floor-b.r;b.vy=-Math.abs(b.vy)*.22;if(Math.abs(b.vy)<22)b.vy=0;b.vx*=.985;}
+    }
+    // Colisões entre círculos; fusões são resolvidas uma por vez por passo.
+    let didMerge=false;
+    for(let i=0;i<balls.length;i++){
+      const a=balls[i];
+      for(let j=i+1;j<balls.length;j++){
+        const b=balls[j], dx=b.x-a.x, dy=b.y-a.y, d=Math.hypot(dx,dy), min=a.r+b.r;
+        if(d>=min || d===0) continue;
+        if(a.level===b.level && !didMerge && a.level<radii.length-1){
+          if(merge(a,b)){didMerge=true;break;}
+        }
+        const nx=dx/d, ny=dy/d, overlap=min-d;
+        const total=a.mass+b.mass;
+        a.x-=nx*overlap*(b.mass/total); a.y-=ny*overlap*(b.mass/total);
+        b.x+=nx*overlap*(a.mass/total); b.y+=ny*overlap*(a.mass/total);
+        const rvx=b.vx-a.vx, rvy=b.vy-a.vy, along=rvx*nx+rvy*ny;
+        if(along<0){
+          const impulse=-(1.18)*along/(1/a.mass+1/b.mass);
+          a.vx-=impulse*nx/a.mass; a.vy-=impulse*ny/a.mass;
+          b.vx+=impulse*nx/b.mass; b.vy+=impulse*ny/b.mass;
+        }
+      }
+      if(didMerge) break;
+    }
+    merging.clear();
+    // Limite de objetos e condição de derrota: bola acima da linha por tempo prolongado.
+    const danger=balls.some(b=>b.y-b.r<90);
+    if(danger) dangerTime+=dt; else dangerTime=Math.max(0,dangerTime-dt*1.5);
+    if(dangerTime>1.7) endGame();
+  }
+  let dangerTime=0;
+  function drawBall(b){
+    const c=colors[b.level%colors.length];
+    const g=ctx.createRadialGradient(b.x-b.r*.35,b.y-b.r*.4,b.r*.08,b.x,b.y,b.r*1.15);
+    g.addColorStop(0,'#ffffff'); g.addColorStop(.18,c); g.addColorStop(1,shade(c));
+    ctx.beginPath();ctx.arc(b.x,b.y,b.r,0,Math.PI*2);ctx.fillStyle=g;ctx.fill();
+    ctx.lineWidth=2;ctx.strokeStyle='#ffffff55';ctx.stroke();
+    ctx.fillStyle='#102033';ctx.font=`bold ${Math.max(10,b.r*.72)}px system-ui`;ctx.textAlign='center';ctx.textBaseline='middle';
+    ctx.fillText(String(b.level+1),b.x,b.y+1);
+  }
+  function shade(hex){
+    const n=parseInt(hex.slice(1),16), r=Math.max(0,((n>>16)&255)-65),g=Math.max(0,((n>>8)&255)-65),b=Math.max(0,(n&255)-65);
+    return `rgb(${r},${g},${b})`;
+  }
+  function draw(){
+    ctx.clearRect(0,0,W,H);
+    const bg=ctx.createLinearGradient(0,0,0,H);bg.addColorStop(0,'#18263b');bg.addColorStop(1,'#0d1727');ctx.fillStyle=bg;ctx.fillRect(0,0,W,H);
+    // Grade discreta
+    ctx.strokeStyle='#ffffff09';ctx.lineWidth=1;
+    for(let x=wall+24;x<W-wall;x+=40){ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,floor);ctx.stroke();}
+    // Linha de perigo
+    ctx.setLineDash([7,7]);ctx.strokeStyle='#ff777766';ctx.beginPath();ctx.moveTo(wall,90);ctx.lineTo(W-wall,90);ctx.stroke();ctx.setLineDash([]);
+    // Paredes e base
+    ctx.fillStyle='#35465f';ctx.fillRect(0,0,wall,H);ctx.fillRect(W-wall,0,wall,H);ctx.fillRect(0,floor,W,H-floor);
+    if(running && !gameOver){
+      const r=radius(current), x=Math.max(wall+r,Math.min(W-wall-r,aimX));
+      ctx.globalAlpha=.35;drawBall({x,y:48,r,level:current});ctx.globalAlpha=1;
+      ctx.strokeStyle='#ffffff35';ctx.setLineDash([4,6]);ctx.beginPath();ctx.moveTo(x,55);ctx.lineTo(x,Math.min(floor-20,180));ctx.stroke();ctx.setLineDash([]);
+    }
+    for(const b of balls) drawBall(b);
+    // Preview próximo
+    ctx.fillStyle='#dbe7f5';ctx.font='12px system-ui';ctx.textAlign='left';ctx.fillText('PRÓXIMA',28,28);
+    const nr=radius(next)*.55;drawBall({x:95,y:26,r:nr,level:next});
+  }
+  function loop(t){
+    if(!lastTime)lastTime=t;
+    let dt=Math.min((t-lastTime)/1000,.033);lastTime=t;
+    if(running&&!gameOver){
+      accumulator+=dt;
+      const step=1/120;
+      while(accumulator>=step){physics(step);accumulator-=step;}
+    }
+    draw();requestAnimationFrame(loop);
+  }
+  function pointerX(e){
+    const rect=canvas.getBoundingClientRect();
+    return (e.clientX-rect.left)*W/rect.width;
+  }
+  canvas.addEventListener('pointermove',e=>{aimX=pointerX(e);});
+  canvas.addEventListener('pointerdown',e=>{
+    if(!running || gameOver) return;
+    e.preventDefault();aimX=pointerX(e);drop();
+  });
+  document.getElementById('startBtn').addEventListener('click',start);
+  document.getElementById('restartBtn').addEventListener('click',reset);
+  document.getElementById('restartSmall').addEventListener('click',()=>{startOverlay.classList.remove('show');reset();});
+  document.getElementById('soundBtn').addEventListener('click',e=>{
+    sound=!sound;e.currentTarget.textContent='Som: '+(sound?'on':'off');e.currentTarget.setAttribute('aria-pressed',String(sound));
+  });
+  document.addEventListener('keydown',e=>{
+    if(e.key==='ArrowLeft')aimX=Math.max(wall+radius(current),aimX-18);
+    if(e.key==='ArrowRight')aimX=Math.min(W-wall-radius(current),aimX+18);
+    if(e.key===' '){e.preventDefault();drop();}
+  });
+  if('serviceWorker' in navigator) window.addEventListener('load',()=>navigator.serviceWorker.register('./sw.js').catch(()=>{}));
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
