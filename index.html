@@ -98,16 +98,19 @@
   let balls = [], score = 0, best = Number(localStorage.getItem('fusaoBest') || 0);
   let current = 0, next = 0, aimX = W/2, running = false, gameOver = false, sound = false;
   let lastTime = 0, accumulator = 0, merging = new Set(), spawnCooldown = 0;
+  let dangerTime = 0;
   const gravity = 1450;
+  const COLLISION_PASSES = 8;
+  const CONTACT_SLOP = 0.15;
   bestEl.textContent = best;
   const randLevel = () => Math.floor(Math.random()*3);
   const radius = level => radii[Math.min(level, radii.length-1)];
   function newBall(x,y,level) {
-    return {x,y,vx:0,vy:0,r:radius(level),level, mass:Math.max(1,radius(level)**2), id:Math.random()};
+    return {x,y,vx:0,vy:0,r:radius(level),level, mass:Math.max(1,radius(level)**2), id:Math.random(), grounded:false};
   }
   function reset() {
     balls=[]; score=0; gameOver=false; current=randLevel(); next=randLevel(); aimX=W/2; spawnCooldown=0;
-    merging.clear(); updateUI(); overOverlay.classList.remove('show');
+    dangerTime=0; merging.clear(); updateUI(); overOverlay.classList.remove('show');
     running=true; lastTime=0; accumulator=0;
   }
   function updateUI(){ scoreEl.textContent=score; bestEl.textContent=best; }
@@ -141,45 +144,179 @@
     updateUI();
     return true;
   }
-  function physics(dt){
-    spawnCooldown=Math.max(0,spawnCooldown-dt);
-    for(const b of balls){ b.vy+=gravity*dt; b.x+=b.vx*dt; b.y+=b.vy*dt; b.vx*=Math.pow(.997,dt*60); b.vy*=Math.pow(.999,dt*60); }
-    // Colisões com paredes e chão
+  // Determina quais bolas estão realmente apoiadas:
+  // no piso ou em uma cadeia de bolas que, por sua vez, esteja apoiada.
+  function updateGroundedStates(){
+    for(const b of balls) b.grounded = false;
+
+    // Primeiro, objetos apoiados diretamente no chão.
     for(const b of balls){
-      if(b.x-b.r<wall){b.x=wall+b.r;b.vx=Math.abs(b.vx)*.48;}
-      if(b.x+b.r>W-wall){b.x=W-wall-b.r;b.vx=-Math.abs(b.vx)*.48;}
-      if(b.y+b.r>floor){b.y=floor-b.r;b.vy=-Math.abs(b.vy)*.22;if(Math.abs(b.vy)<22)b.vy=0;b.vx*=.985;}
+      const onFloor = b.y + b.r >= floor - 1.25 && Math.abs(b.vy) < 38;
+      if(onFloor) b.grounded = true;
     }
-    // Colisões entre círculos; fusões são resolvidas uma por vez por passo.
-    let didMerge=false;
-    for(let i=0;i<balls.length;i++){
-      const a=balls[i];
-      for(let j=i+1;j<balls.length;j++){
-        const b=balls[j], dx=b.x-a.x, dy=b.y-a.y, d=Math.hypot(dx,dy), min=a.r+b.r;
-        if(d>=min || d===0) continue;
-        if(a.level===b.level && !didMerge && a.level<radii.length-1){
-          if(merge(a,b)){didMerge=true;break;}
-        }
-        const nx=dx/d, ny=dy/d, overlap=min-d;
-        const total=a.mass+b.mass;
-        a.x-=nx*overlap*(b.mass/total); a.y-=ny*overlap*(b.mass/total);
-        b.x+=nx*overlap*(a.mass/total); b.y+=ny*overlap*(a.mass/total);
-        const rvx=b.vx-a.vx, rvy=b.vy-a.vy, along=rvx*nx+rvy*ny;
-        if(along<0){
-          const impulse=-(1.18)*along/(1/a.mass+1/b.mass);
-          a.vx-=impulse*nx/a.mass; a.vy-=impulse*ny/a.mass;
-          b.vx+=impulse*nx/b.mass; b.vy+=impulse*ny/b.mass;
+
+    // Depois propaga o apoio de baixo para cima.
+    // Uma bola em queda não pode servir de "chão" para outra.
+    let changed = true;
+    let passes = 0;
+    while(changed && passes++ < balls.length){
+      changed = false;
+      for(const upper of balls){
+        if(upper.grounded) continue;
+        for(const lower of balls){
+          if(lower === upper || !lower.grounded) continue;
+
+          const dx = upper.x - lower.x;
+          const dy = lower.y - upper.y; // positivo quando lower está abaixo
+          if(dy <= 0) continue;
+
+          const distance = Math.hypot(dx, dy);
+          const target = upper.r + lower.r;
+          const normalY = dy / Math.max(distance, 0.0001);
+          const relativeVerticalSpeed = Math.abs(upper.vy - lower.vy);
+
+          // Exige contato na região inferior da bola e pouca velocidade relativa.
+          if(distance <= target + 1.8 && normalY > 0.52 && relativeVerticalSpeed < 38){
+            upper.grounded = true;
+            changed = true;
+            break;
+          }
         }
       }
-      if(didMerge) break;
     }
-    merging.clear();
-    // Limite de objetos e condição de derrota: bola acima da linha por tempo prolongado.
-    const danger=balls.some(b=>b.y-b.r<90);
-    if(danger) dangerTime+=dt; else dangerTime=Math.max(0,dangerTime-dt*1.5);
-    if(dangerTime>1.7) endGame();
   }
-  let dangerTime=0;
+
+  function resolveWallAndFloor(){
+    for(const b of balls){
+      if(b.x - b.r < wall){
+        b.x = wall + b.r;
+        if(b.vx < 0) b.vx = -b.vx * 0.48;
+      }
+      if(b.x + b.r > W - wall){
+        b.x = W - wall - b.r;
+        if(b.vx > 0) b.vx = -b.vx * 0.48;
+      }
+      if(b.y + b.r > floor){
+        b.y = floor - b.r;
+        if(b.vy > 0) b.vy = -b.vy * 0.22;
+        if(Math.abs(b.vy) < 22) b.vy = 0;
+        b.vx *= 0.985;
+      }
+    }
+  }
+
+  function physics(dt){
+    spawnCooldown = Math.max(0, spawnCooldown - dt);
+
+    // Integração das velocidades e posições.
+    for(const b of balls){
+      b.vy += gravity * dt;
+      b.x += b.vx * dt;
+      b.y += b.vy * dt;
+      b.vx *= Math.pow(0.997, dt * 60);
+      b.vy *= Math.pow(0.999, dt * 60);
+    }
+
+    resolveWallAndFloor();
+
+    // Várias passagens reduzem a penetração acumulada e estabilizam pilhas.
+    // A correção de posição remove praticamente toda a sobreposição, em vez
+    // de corrigir apenas uma fração dela.
+    let mergedThisStep = false;
+
+    for(let pass = 0; pass < COLLISION_PASSES; pass++){
+      let changedPosition = false;
+
+      for(let i = 0; i < balls.length; i++){
+        const a = balls[i];
+
+        for(let j = i + 1; j < balls.length; j++){
+          const b = balls[j];
+          let dx = b.x - a.x;
+          let dy = b.y - a.y;
+          let distance = Math.hypot(dx, dy);
+          const minDistance = a.r + b.r;
+
+          if(distance >= minDistance) continue;
+
+          // Fusão: uma fusão por passo físico para manter a lista estável.
+          if(!mergedThisStep && a.level === b.level && a.level < radii.length - 1){
+            if(merge(a, b)){
+              mergedThisStep = true;
+              changedPosition = true;
+              break;
+            }
+          }
+
+          // Se os centros coincidem exatamente, cria uma normal ligeiramente
+          // inclinada para evitar uma pilha perfeitamente vertical.
+          let nx, ny;
+          if(distance < 0.0001){
+            const angle = -Math.PI / 2 + (Math.random() * 2 - 1) * (3 * Math.PI / 180);
+            nx = Math.cos(angle);
+            ny = Math.sin(angle);
+            distance = 0.0001;
+          } else {
+            nx = dx / distance;
+            ny = dy / distance;
+          }
+
+          const penetration = minDistance - distance;
+          const totalMass = a.mass + b.mass;
+          const correction = penetration + CONTACT_SLOP;
+
+          // Separação integral da penetração, distribuída pela massa.
+          const moveA = correction * (b.mass / totalMass);
+          const moveB = correction * (a.mass / totalMass);
+          a.x -= nx * moveA;
+          a.y -= ny * moveA;
+          b.x += nx * moveB;
+          b.y += ny * moveB;
+          changedPosition = true;
+
+          // Impulso de colisão com uma pequena variação angular aleatória.
+          const rvx = b.vx - a.vx;
+          const rvy = b.vy - a.vy;
+          const normalSpeed = rvx * nx + rvy * ny;
+
+          if(normalSpeed < 0){
+            const restitution = 0.18;
+            const impulseMagnitude = -(1 + restitution) * normalSpeed / (1/a.mass + 1/b.mass);
+
+            // Inclinação máxima de 3 graus no impulso: quase imperceptível,
+            // mas suficiente para quebrar simetrias de lançamentos idênticos.
+            const angleJitter = (Math.random() * 2 - 1) * (3 * Math.PI / 180);
+            const cos = Math.cos(angleJitter);
+            const sin = Math.sin(angleJitter);
+            const impulseX = (nx * cos - ny * sin) * impulseMagnitude;
+            const impulseY = (nx * sin + ny * cos) * impulseMagnitude;
+
+            a.vx -= impulseX / a.mass;
+            a.vy -= impulseY / a.mass;
+            b.vx += impulseX / b.mass;
+            b.vy += impulseY / b.mass;
+          }
+        }
+
+        if(mergedThisStep) break;
+      }
+
+      resolveWallAndFloor();
+      if(mergedThisStep) break;
+      if(!changedPosition) break;
+    }
+
+    updateGroundedStates();
+
+    // Game over só considera bolas que estejam apoiadas em uma cadeia estável
+    // até o piso. Bolas recém-lançadas ou em queda não contam.
+    const danger = balls.some(b => b.grounded && b.y - b.r < 90);
+    if(danger) dangerTime += dt;
+    else dangerTime = Math.max(0, dangerTime - dt * 1.5);
+
+    if(dangerTime > 1.7) endGame();
+  }
+
   function drawBall(b){
     const c=colors[b.level%colors.length];
     const g=ctx.createRadialGradient(b.x-b.r*.35,b.y-b.r*.4,b.r*.08,b.x,b.y,b.r*1.15);
