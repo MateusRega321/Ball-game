@@ -28,6 +28,9 @@
     .dialog { width:min(100%,330px); background:#111b2bF2; border:1px solid #42536c; border-radius:18px; padding:22px; text-align:center; box-shadow:0 16px 50px #0009; }
     .dialog h2 { margin:0 0 8px; }
     .dialog p { color:var(--muted); line-height:1.45; }
+    .choice-list { display:grid; gap:9px; margin-top:16px; }
+    .choice-btn { width:100%; text-align:left; padding:11px 13px; }
+    .choice-btn small { display:block; font-size:.76rem; font-weight:500; opacity:.78; margin-top:3px; }
     button { border:0; border-radius:12px; background:var(--accent); color:#09201e; font-weight:750; padding:12px 18px; font-size:.95rem; cursor:pointer; }
     button.secondary { background:#26364c; color:var(--text); border:1px solid #43536a; }
     .controls { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; }
@@ -66,6 +69,17 @@
           <button id="startBtn">Começar</button>
         </div>
       </div>
+      <div class="overlay" id="choiceOverlay" aria-modal="true" role="dialog" aria-labelledby="choiceTitle">
+        <div class="dialog">
+          <h2 id="choiceTitle">Nova propriedade!</h2>
+          <p id="choiceDescription">Escolha uma propriedade para todas as bolas deste nível.</p>
+          <div class="choice-list">
+            <button class="choice-btn" data-property="elastic">Elástica <small>Amortece menos e quica mais</small></button>
+            <button class="choice-btn" data-property="dense">Densa <small>Maior massa e inércia</small></button>
+            <button class="choice-btn" data-property="light">Leve <small>Menor massa e mais facilidade para se mover</small></button>
+          </div>
+        </div>
+      </div>
       <div class="overlay" id="overOverlay">
         <div class="dialog">
           <h2>Fim de jogo</h2>
@@ -81,7 +95,7 @@
         <button class="secondary" id="soundBtn" aria-pressed="false">Som: off</button>
       </div>
     </section>
-    <footer>Protótipo básico • As propriedades especiais e escolhas de evolução virão depois.</footer>
+    <footer>Fusões ilimitadas • Escolha propriedades para evoluir cada nível.</footer>
   </main>
 <script>
 (() => {
@@ -91,10 +105,20 @@
   const bestEl = document.getElementById('best');
   const startOverlay = document.getElementById('startOverlay');
   const overOverlay = document.getElementById('overOverlay');
+  const choiceOverlay = document.getElementById('choiceOverlay');
+  const choiceTitle = document.getElementById('choiceTitle');
+  const choiceDescription = document.getElementById('choiceDescription');
   const W = canvas.width, H = canvas.height;
   const floor = H - 18, wall = 18;
-  const radii = [13,18,24,31,40,51,64,79];
-  const colors = ['#80d8ff','#79e0c1','#ffd166','#ff9f68','#ed86b8','#b49aff','#8da9ff','#f5e68a'];
+  // O nível continua ilimitado; apenas o tamanho visual/físico tem um teto.
+  const radius = level => Math.min(13 * Math.pow(1.22, level), 108);
+  const propertyTypes = {
+    elastic: { name: 'Elástica', density: 1, restitution: 0.68 },
+    dense:   { name: 'Densa', density: 1.65, restitution: 0.18 },
+    light:   { name: 'Leve', density: 0.58, restitution: 0.18 }
+  };
+  let levelProperties = {};
+  let pendingLevel = null, evolutionPending = false, paused = false, choiceTimer = null;
   let balls = [], score = 0, best = Number(localStorage.getItem('fusaoBest') || 0);
   let current = 0, next = 0, aimX = W/2, running = false, gameOver = false, sound = false;
   let lastTime = 0, accumulator = 0, merging = new Set(), spawnCooldown = 0;
@@ -104,13 +128,18 @@
   const CONTACT_SLOP = 0.15;
   bestEl.textContent = best;
   const randLevel = () => Math.floor(Math.random()*3);
-  const radius = level => radii[Math.min(level, radii.length-1)];
   function newBall(x,y,level) {
-    return {x,y,vx:0,vy:0,r:radius(level),level, mass:Math.max(1,radius(level)**2), id:Math.random(), grounded:false};
+    const r = radius(level);
+    const property = levelProperties[level];
+    const density = property ? propertyTypes[property].density : 1;
+    return {x,y,vx:0,vy:0,r,level, mass:Math.max(1,r*r*density), id:Math.random(), grounded:false};
   }
   function reset() {
+    if(choiceTimer !== null) clearTimeout(choiceTimer);
+    choiceTimer = null; pendingLevel = null; evolutionPending = false; paused = false;
+    levelProperties = {};
     balls=[]; score=0; gameOver=false; current=randLevel(); next=randLevel(); aimX=W/2; spawnCooldown=0;
-    dangerTime=0; merging.clear(); updateUI(); overOverlay.classList.remove('show');
+    dangerTime=0; merging.clear(); updateUI(); overOverlay.classList.remove('show'); choiceOverlay.classList.remove('show');
     running=true; lastTime=0; accumulator=0;
   }
   function updateUI(){ scoreEl.textContent=score; bestEl.textContent=best; }
@@ -122,7 +151,7 @@
     overOverlay.classList.add('show');
   }
   function drop(){
-    if(!running || gameOver || spawnCooldown>0) return;
+    if(!running || gameOver || paused || evolutionPending || spawnCooldown>0) return;
     const r=radius(current);
     const x=Math.max(wall+r,Math.min(W-wall-r,aimX));
     if(balls.some(b=>b.y<75 && Math.abs(b.x-x)<b.r+r+4)) return;
@@ -130,7 +159,7 @@
     current=next; next=randLevel(); spawnCooldown=.25;
   }
   function merge(a,b) {
-    if(a.level!==b.level || merging.has(a.id) || merging.has(b.id) || a.level>=radii.length-1) return false;
+    if(evolutionPending || a.level!==b.level || merging.has(a.id) || merging.has(b.id)) return false;
     merging.add(a.id); merging.add(b.id);
     const m=a.mass+b.mass;
     const x=(a.x*a.mass+b.x*b.mass)/m, y=(a.y*a.mass+b.y*b.mass)/m;
@@ -139,9 +168,25 @@
     result.vy=(a.vy*a.mass+b.vy*b.mass)/m-45;
     balls=balls.filter(v=>v!==a && v!==b);
     balls.push(result);
-    score += Math.pow(2,a.level+1)*10;
+    const gained = Math.min(Number.MAX_SAFE_INTEGER, 10 * Math.pow(2, Math.min(a.level + 1, 48)));
+    score = Math.min(Number.MAX_SAFE_INTEGER, score + gained);
     if(score>best){best=score;localStorage.setItem('fusaoBest',best);}
     updateUI();
+
+    // Uma escolha por nível: abre 100 ms após a primeira fusão que o cria.
+    const newLevel = a.level + 1;
+    if(!Object.prototype.hasOwnProperty.call(levelProperties, newLevel) && !evolutionPending){
+      evolutionPending = true;
+      pendingLevel = newLevel;
+      choiceTimer = setTimeout(() => {
+        if(!running || gameOver || pendingLevel !== newLevel) return;
+        paused = true;
+        choiceTitle.textContent = `Nível ${newLevel + 1}: escolha uma propriedade`;
+        choiceDescription.textContent = `A propriedade escolhida será aplicada a todas as bolas do nível ${newLevel + 1}, sem alterar os outros níveis.`;
+        choiceOverlay.classList.add('show');
+        choiceTimer = null;
+      }, 100);
+    }
     return true;
   }
   // Determina quais bolas estão realmente apoiadas:
@@ -240,7 +285,7 @@
           if(distance >= minDistance) continue;
 
           // Fusão: uma fusão por passo físico para manter a lista estável.
-          if(!mergedThisStep && a.level === b.level && a.level < radii.length - 1){
+          if(!mergedThisStep && !evolutionPending && a.level === b.level){
             if(merge(a, b)){
               mergedThisStep = true;
               changedPosition = true;
@@ -280,7 +325,9 @@
           const normalSpeed = rvx * nx + rvy * ny;
 
           if(normalSpeed < 0){
-            const restitution = 0.18;
+            const propA = levelProperties[a.level] ? propertyTypes[levelProperties[a.level]].restitution : 0.18;
+            const propB = levelProperties[b.level] ? propertyTypes[levelProperties[b.level]].restitution : 0.18;
+            const restitution = (propA + propB) / 2;
             const impulseMagnitude = -(1 + restitution) * normalSpeed / (1/a.mass + 1/b.mass);
 
             // Inclinação máxima de 3 graus no impulso: quase imperceptível,
@@ -317,18 +364,17 @@
     if(dangerTime > 1.7) endGame();
   }
 
+  function ballColor(level, lightness=68){
+    return `hsl(${(level * 47 + 195) % 360} 82% ${lightness}%)`;
+  }
   function drawBall(b){
-    const c=colors[b.level%colors.length];
+    const c=ballColor(b.level, 68);
     const g=ctx.createRadialGradient(b.x-b.r*.35,b.y-b.r*.4,b.r*.08,b.x,b.y,b.r*1.15);
-    g.addColorStop(0,'#ffffff'); g.addColorStop(.18,c); g.addColorStop(1,shade(c));
+    g.addColorStop(0,'#ffffff'); g.addColorStop(.18,c); g.addColorStop(1,ballColor(b.level, 36));
     ctx.beginPath();ctx.arc(b.x,b.y,b.r,0,Math.PI*2);ctx.fillStyle=g;ctx.fill();
     ctx.lineWidth=2;ctx.strokeStyle='#ffffff55';ctx.stroke();
     ctx.fillStyle='#102033';ctx.font=`bold ${Math.max(10,b.r*.72)}px system-ui`;ctx.textAlign='center';ctx.textBaseline='middle';
     ctx.fillText(String(b.level+1),b.x,b.y+1);
-  }
-  function shade(hex){
-    const n=parseInt(hex.slice(1),16), r=Math.max(0,((n>>16)&255)-65),g=Math.max(0,((n>>8)&255)-65),b=Math.max(0,(n&255)-65);
-    return `rgb(${r},${g},${b})`;
   }
   function draw(){
     ctx.clearRect(0,0,W,H);
@@ -340,7 +386,7 @@
     ctx.setLineDash([7,7]);ctx.strokeStyle='#ff777766';ctx.beginPath();ctx.moveTo(wall,90);ctx.lineTo(W-wall,90);ctx.stroke();ctx.setLineDash([]);
     // Paredes e base
     ctx.fillStyle='#35465f';ctx.fillRect(0,0,wall,H);ctx.fillRect(W-wall,0,wall,H);ctx.fillRect(0,floor,W,H-floor);
-    if(running && !gameOver){
+    if(running && !gameOver && !paused){
       const r=radius(current), x=Math.max(wall+r,Math.min(W-wall-r,aimX));
       ctx.globalAlpha=.35;drawBall({x,y:48,r,level:current});ctx.globalAlpha=1;
       ctx.strokeStyle='#ffffff35';ctx.setLineDash([4,6]);ctx.beginPath();ctx.moveTo(x,55);ctx.lineTo(x,Math.min(floor-20,180));ctx.stroke();ctx.setLineDash([]);
@@ -353,7 +399,7 @@
   function loop(t){
     if(!lastTime)lastTime=t;
     let dt=Math.min((t-lastTime)/1000,.033);lastTime=t;
-    if(running&&!gameOver){
+    if(running&&!gameOver&&!paused){
       accumulator+=dt;
       const step=1/120;
       while(accumulator>=step){physics(step);accumulator-=step;}
@@ -366,8 +412,26 @@
   }
   canvas.addEventListener('pointermove',e=>{aimX=pointerX(e);});
   canvas.addEventListener('pointerdown',e=>{
-    if(!running || gameOver) return;
+    if(!running || gameOver || paused || evolutionPending) return;
     e.preventDefault();aimX=pointerX(e);drop();
+  });
+  choiceOverlay.querySelectorAll('[data-property]').forEach(button => {
+    button.addEventListener('click', () => {
+      if(pendingLevel === null) return;
+      const chosen = button.dataset.property;
+      levelProperties[pendingLevel] = chosen;
+      // Atualiza a massa das bolas já existentes daquele nível.
+      for(const ball of balls){
+        if(ball.level === pendingLevel){
+          ball.mass = Math.max(1, ball.r * ball.r * propertyTypes[chosen].density);
+        }
+      }
+      pendingLevel = null;
+      evolutionPending = false;
+      paused = false;
+      choiceOverlay.classList.remove('show');
+      lastTime = 0; accumulator = 0;
+    });
   });
   document.getElementById('startBtn').addEventListener('click',start);
   document.getElementById('restartBtn').addEventListener('click',reset);
@@ -376,6 +440,7 @@
     sound=!sound;e.currentTarget.textContent='Som: '+(sound?'on':'off');e.currentTarget.setAttribute('aria-pressed',String(sound));
   });
   document.addEventListener('keydown',e=>{
+    if(paused || evolutionPending) return;
     if(e.key==='ArrowLeft')aimX=Math.max(wall+radius(current),aimX-18);
     if(e.key==='ArrowRight')aimX=Math.min(W-wall-radius(current),aimX+18);
     if(e.key===' '){e.preventDefault();drop();}
