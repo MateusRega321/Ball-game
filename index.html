@@ -114,9 +114,9 @@
   const radius = level => Math.min(13 * Math.pow(1.22, level), 108);
   const propertyTypes = {
     // Multiplicadores relativos à massa normal do mesmo tamanho.
-    elastic: { name: 'Elástica', density: 1, restitution: 1, wallRestitution: 1 },
+    elastic: { name: 'Elástica', density: 1, restitution: 3, wallRestitution: 3 },
     dense:   { name: 'Densa', density: 6, restitution: 0, wallRestitution: 0 },
-    light:   { name: 'Leve', density: 0.05, restitution: 0.38, wallRestitution: 0.58 }
+    light:   { name: 'Leve', density: 0.05, restitution: 0.50, wallRestitution: 0.58 }
   };
   let levelProperties = {};
   let pendingLevel = null, evolutionPending = false, paused = false, choiceTimer = null;
