@@ -74,9 +74,9 @@
           <h2 id="choiceTitle">Nova propriedade!</h2>
           <p id="choiceDescription">Escolha uma propriedade para todas as bolas deste nível.</p>
           <div class="choice-list">
-            <button class="choice-btn" data-property="elastic">Elástica <small>Amortece menos e quica mais</small></button>
-            <button class="choice-btn" data-property="dense">Densa <small>Maior massa e inércia</small></button>
-            <button class="choice-btn" data-property="light">Leve <small>Menor massa e mais facilidade para se mover</small></button>
+            <button class="choice-btn" data-property="elastic">Elástica <small>Quica muito mais nas bolas, no chão e nas paredes</small></button>
+            <button class="choice-btn" data-property="dense">Densa <small>3× a massa normal; maior inércia nas colisões</small></button>
+            <button class="choice-btn" data-property="light">Leve <small>1/5 da massa normal; menor inércia nas colisões</small></button>
           </div>
         </div>
       </div>
@@ -113,9 +113,10 @@
   // O nível continua ilimitado; apenas o tamanho visual/físico tem um teto.
   const radius = level => Math.min(13 * Math.pow(1.22, level), 108);
   const propertyTypes = {
-    elastic: { name: 'Elástica', density: 1, restitution: 0.68 },
-    dense:   { name: 'Densa', density: 1.65, restitution: 0.18 },
-    light:   { name: 'Leve', density: 0.58, restitution: 0.18 }
+    // Multiplicadores relativos à massa normal do mesmo tamanho.
+    elastic: { name: 'Elástica', density: 1, restitution: 0.96, wallRestitution: 0.90 },
+    dense:   { name: 'Densa', density: 3, restitution: 0.18, wallRestitution: 0.48 },
+    light:   { name: 'Leve', density: 0.2, restitution: 0.18, wallRestitution: 0.48 }
   };
   let levelProperties = {};
   let pendingLevel = null, evolutionPending = false, paused = false, choiceTimer = null;
@@ -231,20 +232,30 @@
     }
   }
 
+  function restitutionOf(ball){
+    const property = levelProperties[ball.level];
+    return property ? propertyTypes[property].restitution : 0.18;
+  }
+  function wallRestitutionOf(ball){
+    const property = levelProperties[ball.level];
+    return property ? propertyTypes[property].wallRestitution : 0.48;
+  }
   function resolveWallAndFloor(){
     for(const b of balls){
+      const wallBounce = wallRestitutionOf(b);
       if(b.x - b.r < wall){
         b.x = wall + b.r;
-        if(b.vx < 0) b.vx = -b.vx * 0.48;
+        if(b.vx < 0) b.vx = -b.vx * wallBounce;
       }
       if(b.x + b.r > W - wall){
         b.x = W - wall - b.r;
-        if(b.vx > 0) b.vx = -b.vx * 0.48;
+        if(b.vx > 0) b.vx = -b.vx * wallBounce;
       }
       if(b.y + b.r > floor){
         b.y = floor - b.r;
-        if(b.vy > 0) b.vy = -b.vy * 0.22;
-        if(Math.abs(b.vy) < 22) b.vy = 0;
+        if(b.vy > 0) b.vy = -b.vy * restitutionOf(b);
+        // Bolas elásticas conservam o quique; as demais estabilizam ao repousar.
+        if(levelProperties[b.level] !== 'elastic' && Math.abs(b.vy) < 22) b.vy = 0;
         b.vx *= 0.985;
       }
     }
@@ -325,9 +336,7 @@
           const normalSpeed = rvx * nx + rvy * ny;
 
           if(normalSpeed < 0){
-            const propA = levelProperties[a.level] ? propertyTypes[levelProperties[a.level]].restitution : 0.18;
-            const propB = levelProperties[b.level] ? propertyTypes[levelProperties[b.level]].restitution : 0.18;
-            const restitution = (propA + propB) / 2;
+            const restitution = (restitutionOf(a) + restitutionOf(b)) / 2;
             const impulseMagnitude = -(1 + restitution) * normalSpeed / (1/a.mass + 1/b.mass);
 
             // Inclinação máxima de 3 graus no impulso: quase imperceptível,
